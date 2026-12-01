@@ -47,12 +47,13 @@ import { rewardAssetFor } from './assets.js';
 import { createPayout, cw20Balance, bankBalance, FRG_TOKEN, PAYOUT_MEMO, GAS_RESERVE_PER_SEND_ULUNA } from './payout.js';
 import { buildAccounting, accountingToCsv } from './accounting.js';
 import {
-  consolidateNftPower, computeNftDailyBonusByType,
+  consolidateNftPower, computeNftDailyBonusByType, computeZombieDailyBonus,
+  ZOMBIE_COLLECTION_NAME,
   normalizeTypeCounts, emptyTypeCounts,
   validateNftSettings, validateFundingAmount,
   verifyMintTransfer, isValidTxhash,
 } from './nft.js';
-import { cw721TypeCountsMulti } from './nftChain.js';
+import { cw721TypeCountsMulti, cw721Count } from './nftChain.js';
 import { isBlocked } from './blocklist.js';
 
 // Admin wallet FOR THIS APP ONLY ("New admin" wallet, user-settled
@@ -76,8 +77,18 @@ export function dayString(d = new Date()) {
 // NFT read FAILS, the NFT day is skipped as a whole (no partial
 // counts) and can be recorded by a later run the same day.
 // Wallets on the exclusion list record 0 WITHOUT any chain read
-// and never accrue NFT bonus.
-export async function runSnapshot(store, fetchBalance, day = dayString(), fetchNftCounts = null) {
+// and never accrue NFT bonus. Wallets on the program BLOCKLIST
+// (blocklist.js) get the same treatment — the base payout build
+// already gives them "no accrual, no pay", and NFT Collect refuses
+// them, so the snapshot no longer accrues a bonus they could never
+// collect (both collections, FRG and zombie alike).
+// ZOMBIE BONUS (owner order, 2026-12-01): the same snapshot also
+// counts each wallet's Lunc Zombies-Commandos (fetchZombieCount)
+// and folds count x the flat zombie rate into the SAME day's
+// accrual — one ledger, one bonus pool, same exclusions. The
+// zombie rate ships at 0, so until the owner sets it the zombie
+// share of every accrual is exactly zero.
+export async function runSnapshot(store, fetchBalance, day = dayString(), fetchNftCounts = null, fetchZombieCount = null) {
   const wallets = store.allWallets();
   let nftOut = null;
   if (fetchNftCounts) {
@@ -85,14 +96,21 @@ export async function runSnapshot(store, fetchBalance, day = dayString(), fetchN
       const excludedWallets = new Set(store.getNftExcludedWallets());
       const nftCounts = [];
       for (const w of wallets) {
-        const typeCounts = excludedWallets.has(w.address)
+        const noBonus = excludedWallets.has(w.address) || isBlocked(w.address);
+        const typeCounts = noBonus
           ? emptyTypeCounts()
           : normalizeTypeCounts(await fetchNftCounts(w.address));
-        nftCounts.push({ wallet: w.address, nftCount: typeCounts.total, typeCounts });
+        const zombieCount = noBonus || !fetchZombieCount
+          ? 0
+          : Math.max(0, Math.floor(Number(await fetchZombieCount(w.address)) || 0));
+        nftCounts.push({ wallet: w.address, nftCount: typeCounts.total, typeCounts, zombieCount });
       }
       const rates = store.getNftBonusRates();
-      const nftBonuses = nftCounts.map(({ wallet, typeCounts }) => ({
-        wallet, amount: computeNftDailyBonusByType(typeCounts, rates),
+      const zombieRate = store.getZombieRate();
+      const nftBonuses = nftCounts.map(({ wallet, typeCounts, zombieCount }) => ({
+        wallet,
+        amount: computeNftDailyBonusByType(typeCounts, rates)
+          + computeZombieDailyBonus(zombieCount, zombieRate),
       }));
       nftOut = store.recordNftDay(day, nftCounts, nftBonuses);
     } catch (e) {
@@ -603,6 +621,20 @@ export function createApp({ store, payout, config }) {
     },
   });
 
+  // The zombie bonus as exposed on the public/admin views: the
+  // Lunc Zombies-Commandos collection, its name, and its OWN flat
+  // rate (base-unit string + whole-FRG string + the honest "set"
+  // flag — rate 0 is the shipped state: Commandos are counted and
+  // shown, but accrue nothing until the owner sets the rate).
+  const nftZombieView = (s) => ({
+    zombieCollection: s.zombieCollection,
+    zombieCollectionName: ZOMBIE_COLLECTION_NAME,
+    zombieConfigured: s.zombieCollection !== '',
+    zombieRate: s.zombieRate.toString(),
+    zombieRateWhole: formatBaseToWhole(s.zombieRate),
+    zombieRateSet: s.zombieRate > 0n,
+  });
+
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
 
   // The payout machinery's injectables: tests pass fakes; production
@@ -694,6 +726,7 @@ export function createApp({ store, payout, config }) {
         excludedWallets: s.excludedWallets,
         bonusCollectionsConfigured: s.collections.length > 0,
         ...nftRatesView(s),
+        ...nftZombieView(s),
         threshold: s.threshold,
         thresholdSet: s.threshold > 0,
         mintCostWhole: formatBaseToWhole(s.mintCost),
@@ -820,6 +853,16 @@ export function createApp({ store, payout, config }) {
     const configured = s.collections.length > 0;
     const count = configured ? store.latestNftCount(addr) : 0;
     const typeCounts = configured ? store.latestNftTypeCounts(addr) : { bonus: 0, common: 0, uncommon: 0 };
+    // Zombie bonus (2026-12-01): the holder's Commando count at the
+    // latest snapshot — reads 0 while no zombie collection is
+    // connected, exactly like the FRG counts above.
+    const zombie = nftZombieView(s);
+    const zombieCount = zombie.zombieConfigured ? store.latestZombieCount(addr) : 0;
+    const zombieNotice = !zombie.zombieConfigured
+      ? 'Lunc Zombies-Commandos are not connected yet — zombie holdings read as zero.'
+      : !zombie.zombieRateSet
+        ? `Lunc Zombies-Commandos are connected: your Commandos are counted, but the zombie bonus rate is not set yet — they will earn a bonus in FRG once the owner sets it.`
+        : `Lunc Zombies-Commandos bonus is active: ${zombie.zombieRateWhole} FRG per Commando per snapshot day, on top of the FRG NFT bonus.`;
     const power = consolidateNftPower(count, s.threshold);
     const ratesView = nftRatesView(s);
     const bonusRateSet = ratesView.bonusRateSet;
@@ -849,6 +892,9 @@ export function createApp({ store, payout, config }) {
       mintNotice,
       nftCount: power.nftCount,
       nftTypeCounts: typeCounts,
+      ...zombie,
+      zombieCount,
+      zombieNotice,
       power: power.power,
       chargePct: power.chargePct,
       fullyPowered: power.fullyPowered,
@@ -1028,6 +1074,7 @@ export function createApp({ store, payout, config }) {
           collections: s.collections,
           excludedWallets: s.excludedWallets,
           ...nftRatesView(s),
+          ...nftZombieView(s),
           mintCostWhole: formatBaseToWhole(s.mintCost),
           threshold: s.threshold,
           supplyCap: s.supplyCap,
@@ -1251,7 +1298,8 @@ export function createApp({ store, payout, config }) {
   app.post('/api/admin/snapshot', requireAdmin, async (_req, res) => {
     try {
       const out = await runSnapshot(store, (addr) => cw20Balance(config.lcdUrl, FRG_TOKEN, addr),
-        dayString(), (addr) => cw721TypeCountsMulti(config.lcdUrl, store.getNftCollections(), addr));
+        dayString(), (addr) => cw721TypeCountsMulti(config.lcdUrl, store.getNftCollections(), addr),
+        (addr) => cw721Count(config.lcdUrl, store.getZombieCollection(), addr));
       res.json(out);
     } catch (e) {
       bad(res, 502, `snapshot failed: ${e.message}`);
@@ -1266,6 +1314,7 @@ export function createApp({ store, payout, config }) {
       collections: s.collections,
       excludedWallets: s.excludedWallets,
       ...nftRatesView(s),
+      ...nftZombieView(s),
       mintCost: s.mintCost.toString(),
       mintCostWhole: formatBaseToWhole(s.mintCost),
       threshold: s.threshold,
@@ -1290,6 +1339,7 @@ export function createApp({ store, payout, config }) {
         collections: s.collections,
         excludedWallets: s.excludedWallets,
         ...nftRatesView(s),
+        ...nftZombieView(s),
         mintCost: s.mintCost.toString(),
         mintCostWhole: formatBaseToWhole(s.mintCost),
         threshold: s.threshold,
@@ -1415,8 +1465,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const app = createApp({ store, payout, config });
   const fetchBalance = (addr) => cw20Balance(config.lcdUrl, FRG_TOKEN, addr);
   const fetchNftCounts = (addr) => cw721TypeCountsMulti(config.lcdUrl, store.getNftCollections(), addr);
+  const fetchZombieCount = (addr) => cw721Count(config.lcdUrl, store.getZombieCollection(), addr);
   setInterval(() => {
-    runSnapshot(store, fetchBalance, dayString(), fetchNftCounts).then(
+    runSnapshot(store, fetchBalance, dayString(), fetchNftCounts, fetchZombieCount).then(
       (r) => console.log('snapshot', r.day, r.skipped ? 'skipped (already done)' : `${r.wallets} wallets`),
       (e) => console.error('snapshot failed:', e.message));
   }, config.snapshotIntervalMs);

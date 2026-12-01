@@ -95,6 +95,8 @@ export default function App() {
   const [nftRateBonusInput, setNftRateBonusInput] = useState('');
   const [nftRateCommonInput, setNftRateCommonInput] = useState('');
   const [nftRateUncommonInput, setNftRateUncommonInput] = useState('');
+  const [nftZombieCollectionInput, setNftZombieCollectionInput] = useState('');
+  const [nftZombieRateInput, setNftZombieRateInput] = useState('');
   const [nftThresholdInput, setNftThresholdInput] = useState('');
   const [nftCapInput, setNftCapInput] = useState('');
   const [nftPoolWalletInput, setNftPoolWalletInput] = useState('');
@@ -267,10 +269,15 @@ export default function App() {
     const list = (txt) => txt.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
     if (nftCollectionsInput.trim() !== '') body.collections = list(nftCollectionsInput);
     if (nftExcludedInput.trim() !== '') body.excludedWallets = list(nftExcludedInput);
-    if (nftMintInput !== '') body.mintCost = nftMintInput;
-    if (nftRateBonusInput !== '') body.bonusRateBonus = nftRateBonusInput;
-    if (nftRateCommonInput !== '') body.bonusRateCommon = nftRateCommonInput;
-    if (nftRateUncommonInput !== '') body.bonusRateUncommon = nftRateUncommonInput;
+    // The settings endpoint validates the *Whole field names (whole-
+    // FRG strings) — these keys must match it exactly, or the value
+    // is silently dropped and the setting never changes.
+    if (nftMintInput !== '') body.mintCostWhole = nftMintInput;
+    if (nftRateBonusInput !== '') body.bonusRateBonusWhole = nftRateBonusInput;
+    if (nftRateCommonInput !== '') body.bonusRateCommonWhole = nftRateCommonInput;
+    if (nftRateUncommonInput !== '') body.bonusRateUncommonWhole = nftRateUncommonInput;
+    if (nftZombieCollectionInput.trim() !== '') body.zombieCollection = nftZombieCollectionInput.trim();
+    if (nftZombieRateInput !== '') body.zombieRateWhole = nftZombieRateInput;
     if (nftThresholdInput !== '') body.threshold = nftThresholdInput;
     if (nftCapInput !== '') body.supplyCap = nftCapInput;
     if (nftPoolWalletInput.trim() !== '') body.bonusPoolWallet = nftPoolWalletInput.trim();
@@ -368,6 +375,13 @@ export default function App() {
               <p>NFTs held: <span className="big">{nft.nftCount}</span><span className="muted"> · power: {nft.power}</span></p>
               {nft.nftTypeCounts && (
                 <p className="muted">By type: {nft.nftTypeCounts.bonus} Bonus · {nft.nftTypeCounts.common} Common · {nft.nftTypeCounts.uncommon} Uncommon</p>
+              )}
+              {nft.zombieConfigured && (
+                <p>🧟 Lunc Zombies-Commandos held: <span className="big">{nft.zombieCount}</span>
+                  {nft.zombieRateSet
+                    ? <span className="muted"> · zombie bonus: {nft.zombieRateWhole} FRG per Commando per day, added to your NFT bonus above</span>
+                    : <span className="muted"> · counted for the zombie bonus — the rate is not set yet, so they earn once the owner sets it</span>}
+                </p>
               )}
               {!nft.configured && <p className="warn">{nft.bonusNotice}</p>}
               {nft.configured && (
@@ -554,6 +568,9 @@ export default function App() {
                 ? adminNft.excludedWallets.map((c) => <span key={c} className="mono">{c}<br /></span>)
                 : 'none'}</p>
               <p>Bonus rates: Bonus {adminNft.bonusRatesWhole.bonus} · Common {adminNft.bonusRatesWhole.common} · Uncommon {adminNft.bonusRatesWhole.uncommon} FRG per NFT per day</p>
+              <p>Zombie bonus (Lunc Zombies-Commandos): {adminNft.zombieCollection
+                ? <><span className="mono">{adminNft.zombieCollection}</span> · {adminNft.zombieRateWhole} FRG per Commando per day{Number(adminNft.zombieRateWhole) === 0 && ' — rate is 0, so Commandos are counted but accrue nothing until you set it'}</>
+                : 'not connected — zombie holdings read as zero'}</p>
               <p>Mint: {adminNft.mintCostWhole} FRG · Threshold: {adminNft.threshold} · Supply cap: {adminNft.supplyCap || 'unlimited'}</p>
               <p>Bonus pool wallet: {adminNft.bonusPoolWallet ? <span className="mono">{adminNft.bonusPoolWallet}</span> : 'not set'} · funded {adminNft.bonusPoolFundedWhole} FRG · available {adminNft.bonusPoolAvailableWhole} FRG</p>
             </div>
@@ -570,6 +587,10 @@ export default function App() {
           <input type="number" min="0" step="any" value={nftRateCommonInput} onChange={(e) => setNftRateCommonInput(e.target.value)} />
           <label className="muted">Bonus rate — Uncommon type (FRG per NFT per day)</label>
           <input type="number" min="0" step="any" value={nftRateUncommonInput} onChange={(e) => setNftRateUncommonInput(e.target.value)} />
+          <label className="muted">Zombie collection — Lunc Zombies-Commandos contract</label>
+          <input type="text" value={nftZombieCollectionInput} onChange={(e) => setNftZombieCollectionInput(e.target.value)} />
+          <label className="muted">Zombie bonus rate (FRG per Commando per day — flat, all rarities)</label>
+          <input type="number" min="0" step="any" value={nftZombieRateInput} onChange={(e) => setNftZombieRateInput(e.target.value)} />
           <label className="muted">Fully-powered threshold (NFT count)</label>
           <input type="number" min="0" step="1" value={nftThresholdInput} onChange={(e) => setNftThresholdInput(e.target.value)} />
           <label className="muted">Supply cap (0 = unlimited)</label>

@@ -229,13 +229,23 @@ export function openStore(path) {
               ('nft_bonus_rate_bonus', '4000000'),
               ('nft_bonus_rate_common', '50000000'),
               ('nft_bonus_rate_uncommon', '100000000')`).run();
+  // ZOMBIE bonus defaults (owner order, 2026-12-01): the Lunc
+  // Zombies-Commandos collection is connected from the start (its
+  // holdings are counted and displayed), and its flat per-NFT rate
+  // ships at 0 — Commandos accrue NOTHING until the owner sets the
+  // rate. INSERT OR IGNORE, so an admin change is never reset.
+  db.prepare(`INSERT OR IGNORE INTO settings(key, value) VALUES
+              ('nft_zombie_collection', 'terra1j7h8v7sdppru5gl67y05h2jvh5xa0g9rmylfs8vf7xaa8l8anwxqmh0aew'),
+              ('nft_zombie_rate', '0')`).run();
   // Per-type snapshot counts (2026-10-29): nft_snapshots gains one
   // column per bonus type. Rows written before this upgrade keep
   // their exact nft_count total and read 0 per type — their type
   // split was never read, and 0 is the honest record of that.
+  // count_zombie (2026-12-01): the holder's Lunc Zombies-Commandos
+  // count for the day, same honest-0 rule for older rows.
   {
     const cols = db.prepare(`PRAGMA table_info(nft_snapshots)`).all().map((r) => r.name);
-    for (const col of ['count_bonus', 'count_common', 'count_uncommon']) {
+    for (const col of ['count_bonus', 'count_common', 'count_uncommon', 'count_zombie']) {
       if (!cols.includes(col)) {
         db.exec(`ALTER TABLE nft_snapshots ADD COLUMN ${col} INTEGER NOT NULL DEFAULT 0`);
       }
@@ -989,6 +999,19 @@ export function openStore(path) {
         uncommon: rate('nft_bonus_rate_uncommon'),
       };
     },
+    // Zombie bonus settings (owner order, 2026-12-01): the Lunc
+    // Zombies-Commandos collection address ('' = not connected, the
+    // count reads 0 without any chain call) and its FLAT per-NFT
+    // daily rate in base units — independent of the per-type rates
+    // above, admin-settable, 0 = counted but not accruing.
+    getZombieCollection() {
+      const r = q(`SELECT value FROM settings WHERE key='nft_zombie_collection'`);
+      return r ? r.value : '';
+    },
+    getZombieRate() {
+      const r = q(`SELECT value FROM settings WHERE key='nft_zombie_rate'`);
+      return r ? BigInt(r.value) : 0n;
+    },
     getNftThreshold() { return Number(q(`SELECT value FROM settings WHERE key='nft_threshold'`).value); },
     getNftSupplyCap() { return Number(q(`SELECT value FROM settings WHERE key='nft_supply_cap'`).value); },
     getNftBonusPoolWallet() { return q(`SELECT value FROM settings WHERE key='nft_bonus_pool_wallet'`).value; },
@@ -999,6 +1022,8 @@ export function openStore(path) {
         excludedWallets: this.getNftExcludedWallets(),
         mintCost: this.getNftMintCost(),
         bonusRates: this.getNftBonusRates(),
+        zombieCollection: this.getZombieCollection(),
+        zombieRate: this.getZombieRate(),
         threshold: this.getNftThreshold(),
         supplyCap: this.getNftSupplyCap(),
         bonusPoolWallet: this.getNftBonusPoolWallet(),
@@ -1012,6 +1037,8 @@ export function openStore(path) {
         bonusRateBonus: 'nft_bonus_rate_bonus',
         bonusRateCommon: 'nft_bonus_rate_common',
         bonusRateUncommon: 'nft_bonus_rate_uncommon',
+        zombieCollection: 'nft_zombie_collection',
+        zombieRate: 'nft_zombie_rate',
         threshold: 'nft_threshold',
         supplyCap: 'nft_supply_cap', bonusPoolWallet: 'nft_bonus_pool_wallet',
       };
@@ -1029,21 +1056,28 @@ export function openStore(path) {
 
     // --- NFT snapshot + accrual (idempotent per day, like recordDay) ---
     // counts: [{wallet, nftCount, typeCounts?: {bonus, common,
-    // uncommon}}], bonuses: [{wallet, amount: BigInt}]. typeCounts is
-    // the per-type split behind nftCount; entries without it record
-    // zeros per type (their split was never read).
+    // uncommon}, zombieCount?}], bonuses: [{wallet, amount: BigInt}].
+    // typeCounts is the per-type split behind nftCount; entries
+    // without it record zeros per type (their split was never read).
+    // zombieCount is the holder's Lunc Zombies-Commandos count for
+    // the day (2026-12-01); entries without it record 0. The bonus
+    // amount already includes the zombie share — the caller folds
+    // count x zombie rate into the same day's accrual, so the NFT
+    // bonus stays ONE ledger and ONE pool, exactly like the FRG
+    // types.
     recordNftDay(day, counts, bonuses) {
       if (q(`SELECT day FROM nft_days WHERE day = ?`, day)) return { skipped: true };
       try {
         db.exec('BEGIN');
         run(`INSERT INTO nft_days(day) VALUES(?)`, day);
-        for (const { wallet, nftCount, typeCounts } of counts) {
-          run(`INSERT INTO nft_snapshots(day, wallet, nft_count, count_bonus, count_common, count_uncommon)
-               VALUES(?, ?, ?, ?, ?, ?)`,
+        for (const { wallet, nftCount, typeCounts, zombieCount } of counts) {
+          run(`INSERT INTO nft_snapshots(day, wallet, nft_count, count_bonus, count_common, count_uncommon, count_zombie)
+               VALUES(?, ?, ?, ?, ?, ?, ?)`,
               day, wallet, nftCount,
               Math.max(0, Math.floor(Number(typeCounts?.bonus) || 0)),
               Math.max(0, Math.floor(Number(typeCounts?.common) || 0)),
-              Math.max(0, Math.floor(Number(typeCounts?.uncommon) || 0)));
+              Math.max(0, Math.floor(Number(typeCounts?.uncommon) || 0)),
+              Math.max(0, Math.floor(Number(zombieCount) || 0)));
         }
         for (const { wallet, amount } of bonuses) {
           if (amount > 0n) {
@@ -1078,6 +1112,15 @@ export function openStore(path) {
         common: r ? r.count_common : 0,
         uncommon: r ? r.count_uncommon : 0,
       };
+    },
+    // The wallet's Lunc Zombies-Commandos count at its latest NFT
+    // snapshot (2026-12-01). 0 when the wallet has no snapshot, was
+    // excluded/blocked that day, or the snapshot predates zombie
+    // counting — 0 is the honest record in every case.
+    latestZombieCount(wallet) {
+      const r = q(`SELECT count_zombie FROM nft_snapshots WHERE wallet = ?
+                   ORDER BY day DESC LIMIT 1`, wallet);
+      return r ? r.count_zombie : 0;
     },
     lastNftSnapshotDay(wallet) {
       const r = q(`SELECT day FROM nft_snapshots WHERE wallet = ?

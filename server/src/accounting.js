@@ -134,6 +134,7 @@ export function buildAccounting(store) {
       wallet,
       nftCount: store.latestNftCount(wallet),
       typeCounts: counts,
+      zombieCount: store.latestZombieCount(wallet),
       lastSnapshotDay: store.lastNftSnapshotDay(wallet),
       accrued, accruedWhole: whole(accrued),
       paid, paidWhole: whole(paid),
@@ -186,6 +187,8 @@ export function buildAccounting(store) {
     nftBonus: {
       collection: store.getNftSettings().collection,
       collections: store.getNftSettings().collections,
+      zombieCollection: store.getNftSettings().zombieCollection,
+      zombieRateWhole: whole(store.getNftSettings().zombieRate),
       bonusPoolWallet: store.getNftSettings().bonusPoolWallet,
       funded: bonusFunded, fundedWhole: whole(bonusFunded),
       paid: bonusPaid, paidWhole: whole(bonusPaid),
@@ -314,10 +317,10 @@ export function accountingToCsv(acct, { payoutWallet, generatedAt }) {
   lines.push('');
   lines.push('NFT BONUS PER WALLET');
   lines.push(csvRow(['wallet', 'wallet_finder', 'nfts_latest', 'bonus_type', 'common_type',
-    'uncommon_type', 'last_snapshot_day', 'accrued_frg', 'collected_frg', 'claimable_frg']));
+    'uncommon_type', 'zombies_latest', 'last_snapshot_day', 'accrued_frg', 'collected_frg', 'claimable_frg']));
   for (const w of acct.nftBonus.perWallet) {
     lines.push(csvRow([w.wallet, finderAddressUrl(w.wallet), w.nftCount,
-      w.typeCounts.bonus, w.typeCounts.common, w.typeCounts.uncommon,
+      w.typeCounts.bonus, w.typeCounts.common, w.typeCounts.uncommon, w.zombieCount,
       w.lastSnapshotDay || '', w.accruedWhole, w.paidWhole, w.claimableWhole]));
   }
   lines.push('');

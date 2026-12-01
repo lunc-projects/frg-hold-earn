@@ -142,6 +142,26 @@ export function computeNftDailyBonusByType(typeCounts, rates) {
   return total;
 }
 
+// ── Lunc Zombies-Commandos bonus (owner order, 2026-12-01) ────
+// The Commandos collection joins the SAME NFT bonus: same snapshot,
+// same separate bonus pool ledger, same exclusions. It is priced
+// FLAT per NFT — never by the FRG type classifier above: Commando
+// rarity traits (Common / Rare / Epic / Legendary / Mythic) are the
+// zombie game's own scale and must not be read as FRG REWARDS types.
+// The rate is its own admin setting (nft_zombie_rate) and ships at
+// 0: holdings are counted and displayed, but nothing accrues until
+// the owner sets the number.
+export const ZOMBIE_COLLECTION_DEFAULT = 'terra1j7h8v7sdppru5gl67y05h2jvh5xa0g9rmylfs8vf7xaa8l8anwxqmh0aew';
+export const ZOMBIE_COLLECTION_NAME = 'Lunc Zombies-Commandos';
+
+// Daily zombie bonus for one holder: count x flat rate, BigInt
+// base units. A zero count or a zero rate contributes zero.
+export function computeZombieDailyBonus(zombieCount, zombieRate) {
+  const c = BigInt(Math.max(0, Math.floor(Number(zombieCount) || 0)));
+  const r = BigInt(zombieRate || 0n);
+  return c > 0n && r > 0n ? c * r : 0n;
+}
+
 // Validate an admin NFT-settings update. Only fields PRESENT in the
 // input are validated and returned; absent fields are left unchanged
 // by the caller. Throws Error with a plain message on the first bad
@@ -162,6 +182,12 @@ export function computeNftDailyBonusByType(typeCounts, rates) {
 //   bonusRateUncommonWhole: the per-type daily bonus rates as
 //   whole-FRG decimal strings, each parsed and >= 0, each settable
 //   independently of the others.
+// - zombieCollection: the Lunc Zombies-Commandos CW721 contract
+//   whose holdings earn the flat zombie bonus; '' clears it (no
+//   zombie counting). Otherwise a valid Terra address.
+// - zombieRateWhole: the flat per-Commando daily bonus rate as a
+//   whole-FRG decimal string, parsed and >= 0. Independent of the
+//   per-type rates above; ships at 0 (counted, not yet accruing).
 // - threshold / supplyCap: non-negative integers (0 = unset / unlimited).
 // - bonusPoolWallet: '' clears it; otherwise a valid Terra address.
 export function validateNftSettings(input) {
@@ -205,6 +231,14 @@ export function validateNftSettings(input) {
   }
   if ('bonusRateUncommonWhole' in input) {
     updates.bonusRateUncommon = parseAmount(input.bonusRateUncommonWhole, 'invalid Uncommon NFT rate');
+  }
+  if ('zombieCollection' in input) {
+    const v = String(input.zombieCollection ?? '').trim();
+    if (v !== '' && !isCollectionAddress(v)) throw new Error('invalid zombie collection address');
+    updates.zombieCollection = v;
+  }
+  if ('zombieRateWhole' in input) {
+    updates.zombieRate = parseAmount(input.zombieRateWhole, 'invalid zombie NFT rate');
   }
   if ('threshold' in input) {
     updates.threshold = parseCount(input.threshold, 'invalid fully-powered threshold');
