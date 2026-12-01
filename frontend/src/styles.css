@@ -88,3 +88,24 @@ textarea {
 .battery { position: relative; height: 34px; border: 3px solid rgba(255, 255, 255, 0.35); border-radius: 8px; padding: 3px; margin: 12px 0; }
 .battery::after { content: ''; position: absolute; right: -11px; top: 9px; width: 7px; height: 12px; background: rgba(255, 255, 255, 0.35); border-radius: 0 4px 4px 0; }
 .battery-fill { height: 100%; border-radius: 4px; background: linear-gradient(90deg, #f0c453, #34d399); transition: width 0.4s; }
+/* Wide-PC layout (Pablo's suggestion, applied Dec 1, 2026 — the same
+   pass Wallet Scope + the Studio store got on Nov 30): on desktop the
+   page uses the available width — a 1120px two-column card grid —
+   instead of the narrow phone stripe, so there is far less scrolling.
+   Hero, security notice, countdown, admin and log stay full width;
+   the info cards pair up. Every rule lives inside this media query,
+   so phone widths render exactly as before. */
+@media (min-width: 1024px) {
+  main {
+    max-width: 1120px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    align-items: start;
+  }
+  main > .hero, main > .security, main > .card.countdown,
+  main > .card.admin, main > .card.log { grid-column: 1 / -1; }
+  main > .hero { margin-bottom: 0; }
+  main > .security { margin-bottom: 0; }
+  main > .card { margin-bottom: 0; }
+}
